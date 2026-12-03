@@ -234,6 +234,19 @@ def estimate_bpm(times, values, fs):
     return bpm, "已偵測到規律脈搏", peaks
 
 
+def compute_spectrum(values, fs):
+    """Return (freq_hz, magnitude) for 0..BAND_HZ[1] Hz using a windowed FFT."""
+    if len(values) < 20:
+        return np.array([], dtype=float), np.array([], dtype=float)
+    centered = values - float(np.mean(values))
+    windowed = centered * np.hanning(len(centered))
+    n_fft = max(1024, 1 << (len(windowed) - 1).bit_length())
+    freq = np.fft.rfftfreq(n_fft, d=1.0 / fs)
+    mag = np.abs(np.fft.rfft(windowed, n=n_fft)) * (2.0 / len(windowed))
+    mask = freq <= BAND_HZ[1]
+    return freq[mask], mag[mask]
+
+
 class HeartMonitor:
     def __init__(self, root, port):
         self.root = root
@@ -250,7 +263,6 @@ class HeartMonitor:
         self.connect_started = 0.0
         self.last_render = 0.0
         self.last_estimate = 0.0
-        self.show_raw = tk.BooleanVar()
         self.bpm = tk.StringVar(value="—")
         self.status = tk.StringVar(value="尚未連線")
         self.details = tk.StringVar(value="放上指腹並保持不動，約 4–5 秒即可顯示心率。")
@@ -262,8 +274,8 @@ class HeartMonitor:
 
     def build_ui(self):
         self.root.title("Lesson 10 | 即時心跳監測")
-        self.root.geometry("850x610")
-        self.root.minsize(620, 460)
+        self.root.geometry("850x740")
+        self.root.minsize(620, 560)
         self.root.configure(background="#edf2f5")
 
         header = tk.Frame(self.root, background="#102b3d", padx=25, pady=14)
@@ -287,23 +299,37 @@ class HeartMonitor:
             font=("Microsoft JhengHei UI", 12),
         ).pack(side="right", anchor="s", pady=14)
 
-        actions = ttk.Frame(self.root, padding=(15, 11))
+        actions = ttk.Frame(self.root, padding=(15, 9))
         actions.pack(fill="x")
         ttk.Label(actions, text="序列埠").pack(side="left")
         port_field = ttk.Entry(actions, textvariable=self.port_name, width=9)
         port_field.pack(side="left", padx=(7, 7))
         port_field.bind("<Return>", lambda _: self.connect())
         ttk.Button(actions, text="連線／重連", command=self.connect).pack(side="left")
-        ttk.Checkbutton(actions, text="顯示原始訊號", variable=self.show_raw).pack(side="right")
 
-        figure = Figure(figsize=(8, 3.8), facecolor="#edf2f5")
-        figure.subplots_adjust(left=0.11, right=0.97, top=0.92, bottom=0.14)
-        self.axes = figure.add_subplot()
-        self.axes.set_facecolor("#ffffff")
-        self.axes.set(xlim=(-PLOT_SECONDS, 0), ylim=(-2, 2), xlabel="Time (s)", ylabel="Filtered ADC")
-        self.axes.grid(alpha=0.20)
-        self.line, = self.axes.plot([], [], color="#00776d", linewidth=1.6)
-        self.peak_dots, = self.axes.plot([], [], "o", color="#e05a47", markersize=5)
+        figure = Figure(figsize=(8, 5.4), facecolor="#edf2f5")
+        figure.subplots_adjust(left=0.11, right=0.97, top=0.96, bottom=0.09, hspace=0.45)
+
+        self.ax_raw = figure.add_subplot(3, 1, 1)
+        self.ax_filt = figure.add_subplot(3, 1, 2, sharex=self.ax_raw)
+        self.ax_spec = figure.add_subplot(3, 1, 3)
+
+        for ax in (self.ax_raw, self.ax_filt, self.ax_spec):
+            ax.set_facecolor("#ffffff")
+            ax.grid(alpha=0.20)
+
+        self.ax_raw.set(xlim=(-PLOT_SECONDS, 0), ylim=(0, 1023), ylabel="Raw ADC")
+        self.ax_raw.tick_params(labelbottom=False)
+        self.raw_line, = self.ax_raw.plot([], [], color="#2b6cb0", linewidth=1.3)
+
+        self.ax_filt.set(xlim=(-PLOT_SECONDS, 0), ylim=(-2, 2), xlabel="Time (s)", ylabel="Filtered")
+        self.filt_line, = self.ax_filt.plot([], [], color="#00776d", linewidth=1.5)
+        self.peak_dots, = self.ax_filt.plot([], [], "o", color="#e05a47", markersize=5)
+
+        self.ax_spec.set(xlim=(0, BAND_HZ[1]), ylim=(0, 1), xlabel="Frequency (Hz)", ylabel="Spectrum")
+        self.spec_line, = self.ax_spec.plot([], [], color="#3b5998", linewidth=1.4)
+        self.spec_peak, = self.ax_spec.plot([], [], "o", color="#e05a47", markersize=5)
+
         self.canvas = FigureCanvasTkAgg(figure, master=self.root)
         self.canvas.get_tk_widget().pack(fill="both", expand=True, padx=12)
         ttk.Label(self.root, textvariable=self.details, padding=(18, 9)).pack(fill="x")
@@ -318,8 +344,11 @@ class HeartMonitor:
         self.elapsed = 0.0
         self.last_data_at = 0.0
         self.last_estimate = 0.0
-        self.line.set_data([], [])
+        self.raw_line.set_data([], [])
+        self.filt_line.set_data([], [])
         self.peak_dots.set_data([], [])
+        self.spec_line.set_data([], [])
+        self.spec_peak.set_data([], [])
         self.canvas.draw_idle()
 
     def connect(self):
@@ -403,19 +432,25 @@ class HeartMonitor:
 
         latest_t = timestamps[-1]
         display = timestamps >= latest_t - PLOT_SECONDS
-        use_raw = self.show_raw.get()
         plot_times = timestamps[display] - latest_t
-        values = (raw if use_raw else filtered)[display]
-        self.line.set_data(plot_times, values)
-        self.axes.set_ylabel("Raw ADC" if use_raw else "Filtered ADC")
-        bottom, top = float(values.min()), float(values.max())
-        margin = max(1.0, 0.12 * (top - bottom))
-        self.axes.set_ylim(bottom - margin, top + margin)
+
+        raw_vals = raw[display]
+        self.raw_line.set_data(plot_times, raw_vals)
+        raw_lo, raw_hi = float(raw_vals.min()), float(raw_vals.max())
+        raw_margin = max(5.0, 0.12 * (raw_hi - raw_lo))
+        self.ax_raw.set_ylim(raw_lo - raw_margin, raw_hi + raw_margin)
+
+        filt_vals = filtered[display]
+        self.filt_line.set_data(plot_times, filt_vals)
+        filt_lo, filt_hi = float(filt_vals.min()), float(filt_vals.max())
+        filt_margin = max(1.0, 0.12 * (filt_hi - filt_lo))
+        self.ax_filt.set_ylim(filt_lo - filt_margin, filt_hi + filt_margin)
 
         if not self.finger.on:
             result, message = None, "請放上手指"
             peak_times = np.array([], dtype=float)
             peak_values = np.array([], dtype=float)
+            spec_source = filt_vals
             self.recent_bpms.clear()
         else:
             start_t = max(latest_t - HR_SECONDS, self.finger.since + SETTLE_SECONDS)
@@ -431,11 +466,23 @@ class HeartMonitor:
             visible_peaks = peak_idx[timestamps[peak_idx] >= latest_t - PLOT_SECONDS]
             peak_times = timestamps[visible_peaks] - latest_t
             peak_values = filtered[visible_peaks]
+            spec_source = filtered[idx] if len(idx) >= 20 else filt_vals
 
-        if use_raw:
-            self.peak_dots.set_data([], [])
+        self.peak_dots.set_data(peak_times, peak_values)
+
+        freq, mag = compute_spectrum(spec_source, rate)
+        self.spec_line.set_data(freq, mag)
+        if len(mag):
+            self.ax_spec.set_ylim(0, max(1.0, float(mag.max()) * 1.15))
+            in_band = (freq >= MIN_BPM / 60.0) & (freq <= MAX_BPM / 60.0)
+            if self.finger.on and np.any(in_band) and result is not None:
+                band_idx = np.flatnonzero(in_band)
+                best = band_idx[int(np.argmax(mag[band_idx]))]
+                self.spec_peak.set_data([freq[best]], [mag[best]])
+            else:
+                self.spec_peak.set_data([], [])
         else:
-            self.peak_dots.set_data(peak_times, peak_values)
+            self.spec_peak.set_data([], [])
         self.canvas.draw_idle()
 
         if now - self.last_estimate < 0.30:
