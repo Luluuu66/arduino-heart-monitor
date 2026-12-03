@@ -8,16 +8,38 @@ from tkinter import ttk
 
 import numpy as np
 import serial
+from serial.tools import list_ports
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 
 BAUD = 115200
-PLOT_SECONDS = 8
-HISTORY_SECONDS = 15
-MIN_ANALYSIS_SECONDS = 8
-MIN_PULSE_HZ = 0.65
-MAX_PULSE_HZ = 3.4
+NOMINAL_FS = 100.0
+PLOT_SECONDS = 6.0
+HR_SECONDS = 8.0
+HISTORY_SECONDS = 12.0
+BAND_HZ = (0.5, 5.0)
+MIN_BPM = 35
+MAX_BPM = 190
+NO_FINGER_HIGH = 1000
+NO_FINGER_LOW = 2
+NO_FINGER_SECONDS = 0.4
+SETTLE_SECONDS = 1.5
+MIN_PEAK_WINDOW_SECONDS = 1.5
+MIN_SIGNAL_SPREAD = 0.8
+
+
+def find_default_port():
+    """Return the most likely Arduino serial port, falling back to COM3."""
+    ports = list(list_ports.comports())
+    if not ports:
+        return "COM3"
+    keywords = ("arduino", "ch340", "ch910", "cp210", "usb")
+    for port in ports:
+        desc = (port.description or "").lower()
+        if any(keyword in desc for keyword in keywords):
+            return port.device
+    return ports[0].device
 
 
 def parse_sample(line):
@@ -30,64 +52,186 @@ def parse_sample(line):
     return None
 
 
-def moving_average(values, seconds, rate):
-    width = max(3, (round(seconds * rate) // 2) * 2 + 1)
-    padded = np.pad(values, width // 2, mode="reflect")
-    return np.convolve(padded, np.ones(width) / width, mode="valid")
+def butter2_bandpass_sos(low_hz, high_hz, fs):
+    """Design a 2nd-order Butterworth bandpass filter as 2 biquad sections (SOS)."""
+    w1 = 2.0 * fs * np.tan(np.pi * low_hz / fs)
+    w2 = 2.0 * fs * np.tan(np.pi * high_hz / fs)
+    w0 = np.sqrt(w1 * w2)
+    bw = w2 - w1
+
+    # 2nd-order Butterworth lowpass prototype poles in the left half-plane.
+    proto = np.array([-1.0 + 1.0j, -1.0 - 1.0j]) / np.sqrt(2.0)
+    bp_poles = []
+    for pole in proto:
+        half = 0.5 * bw * pole
+        root = np.sqrt(half * half - w0 * w0)
+        bp_poles.append(half + root)
+        bp_poles.append(half - root)
+    bp_poles = np.asarray(bp_poles)
+
+    # Bilinear transform to digital poles; zeros sit at z = +1 and z = -1.
+    z_poles = (2.0 * fs + bp_poles) / (2.0 * fs - bp_poles)
+    pos_poles = sorted((p for p in z_poles if p.imag > 0), key=lambda p: p.real)
+
+    sos = np.zeros((2, 6), dtype=float)
+    for index, pole in enumerate(pos_poles):
+        sos[index] = [1.0, 0.0, -1.0, 1.0, -2.0 * pole.real, abs(pole) ** 2]
+
+    # Normalize passband gain to 1 at the geometric center frequency.
+    wc = 2.0 * np.arctan(w0 / (2.0 * fs))
+    z = np.exp(1.0j * wc)
+    response = 1.0 + 0.0j
+    for b0, b1, b2, a0, a1, a2 in sos:
+        response *= (b0 + b1 / z + b2 / (z * z)) / (a0 + a1 / z + a2 / (z * z))
+    sos[0, :3] /= abs(response)
+    return sos
 
 
-def filter_pulse(values, rate):
-    # A 25-sample average at 100 Hz cancels the observed 40 Hz component.
-    smoothed = moving_average(values, 0.25, rate)
-    return smoothed - moving_average(smoothed, 1.5, rate)
+class RealtimeBandpass:
+    """Stateful sample-by-sample Butterworth bandpass filter without scipy."""
+
+    def __init__(self, fs=NOMINAL_FS, band=BAND_HZ):
+        self.sos = butter2_bandpass_sos(band[0], band[1], fs)
+        self.state = None
+
+    def reset(self):
+        self.state = None
+
+    def __call__(self, value):
+        x = float(value)
+        if self.state is None:
+            # Initialize Direct Form II Transposed state at steady state for DC input x.
+            b0, b1, b2 = self.sos[0, :3]
+            self.state = np.array(
+                [[-b0 * x, -(b0 + b1) * x], [0.0, 0.0]],
+                dtype=float,
+            )
+        for index in range(2):
+            b0, b1, b2, _, a1, a2 = self.sos[index]
+            z0, z1 = self.state[index]
+            y = b0 * x + z0
+            self.state[index, 0] = b1 * x - a1 * y + z1
+            self.state[index, 1] = b2 * x - a2 * y
+            x = y
+        return x
 
 
-def spectral_pulse(values, rate):
-    count = max(2048, 2 ** (len(values) - 1).bit_length())
-    freq = np.fft.rfftfreq(count, 1 / rate)
-    power = abs(np.fft.rfft((values - values.mean()) * np.hanning(len(values)), count)) ** 2
-    in_band = (freq >= MIN_PULSE_HZ) & (freq <= MAX_PULSE_HZ)
-    band_power = power[in_band]
-    strongest = freq[in_band][band_power.argmax()]
-    neighborhood = np.abs(freq - strongest) <= 0.20
-    concentration = power[neighborhood & in_band].sum() / max(band_power.sum(), 1e-12)
-    return strongest, concentration
+class FingerDetector:
+    """Detect finger placement/removal with hysteresis to avoid step transients."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.on = False
+        self.since = None
+        self.run_out = None
+        self.run_in = None
+
+    def update(self, t, adc):
+        """Update finger state; return True on the start of a new in-range run."""
+        new_in_run = False
+        out_of_range = adc >= NO_FINGER_HIGH or adc <= NO_FINGER_LOW
+        if out_of_range:
+            self.run_in = None
+            if self.run_out is None:
+                self.run_out = t
+            if self.on and t - self.run_out >= NO_FINGER_SECONDS:
+                self.on = False
+                self.since = None
+        else:
+            self.run_out = None
+            if self.run_in is None:
+                self.run_in = t
+                new_in_run = not self.on
+            if not self.on and t - self.run_in >= NO_FINGER_SECONDS:
+                self.on = True
+                self.since = self.run_in
+        return new_in_run
 
 
-def estimate_bpm(values, rate):
-    # Keep reflected filter edges out of the estimate.
-    edge = round(0.80 * rate)
-    pulse = values[edge:-edge]
-    if len(pulse) < MIN_ANALYSIS_SECONDS * rate:
-        return None, "正在收集資料"
-    peak_to_peak = np.percentile(pulse, 90) - np.percentile(pulse, 10)
-    if peak_to_peak < 0.8:
-        return None, "脈搏訊號太弱"
+def find_pulse_peaks(values, fs, min_prominence):
+    """Find pulse peaks using prominence and minimum peak spacing (pure NumPy)."""
+    n = len(values)
+    if n < 3:
+        return np.array([], dtype=int)
 
-    freq, concentration = spectral_pulse(pulse, rate)
-    half = len(pulse) // 2
-    early_freq, _ = spectral_pulse(pulse[:half], rate)
-    late_freq, _ = spectral_pulse(pulse[half:], rate)
-    consistency_hz = max(0.22, freq * 0.15)
-    if concentration < 0.43 or max(abs(early_freq - freq), abs(late_freq - freq)) > consistency_hz:
-        return None, "波形週期不穩定"
+    # Locate local maxima, handling flat-top plateaus by taking the midpoint.
+    candidates = []
+    i = 1
+    while i < n - 1:
+        if values[i] > values[i - 1]:
+            if values[i] > values[i + 1]:
+                candidates.append(i)
+            elif values[i] == values[i + 1]:
+                start = i
+                while i + 1 < n - 1 and values[i + 1] == values[start]:
+                    i += 1
+                if values[i] > values[i + 1]:
+                    candidates.append((start + i) // 2)
+        i += 1
 
-    # Locate one peak per expected cycle. Reject a rate if the peak intervals
-    # fail to agree with the periodicity detected in the frequency domain.
-    half_period = round(0.43 * rate / freq)
-    threshold = np.median(pulse) + 0.20 * peak_to_peak
-    peaks = [
-        index for index in range(half_period, len(pulse) - half_period)
-        if pulse[index] > threshold
-        and pulse[index] == max(pulse[index - half_period:index + half_period + 1])
-        and pulse[index] > pulse[index - 1]
-    ]
-    intervals = np.diff(peaks) / rate
-    expected = 1 / freq
-    inliers = intervals[np.abs(intervals - expected) <= 0.25 * expected]
-    if len(inliers) < 4 or len(inliers) < 0.70 * len(intervals):
-        return None, "等待連續脈搏"
-    return int(round(60 / np.median(inliers))), "已偵測到規律脈搏"
+    # Filter candidates by topographic prominence.
+    prominent = []
+    for peak in candidates:
+        level = values[peak]
+        left_min = level
+        j = peak - 1
+        while j >= 0:
+            v = values[j]
+            if v > level:
+                break
+            if v < left_min:
+                left_min = v
+            j -= 1
+        right_min = level
+        j = peak + 1
+        while j < n:
+            v = values[j]
+            if v > level:
+                break
+            if v < right_min:
+                right_min = v
+            j += 1
+        if level - max(left_min, right_min) >= min_prominence:
+            prominent.append(peak)
+
+    # Enforce minimum spacing, keeping the tallest peaks first.
+    min_dist = max(1, int(round(fs * 60.0 / MAX_BPM)))
+    kept = []
+    for peak in sorted(prominent, key=lambda idx: values[idx], reverse=True):
+        if all(abs(peak - existing) >= min_dist for existing in kept):
+            kept.append(peak)
+    kept.sort()
+    return np.asarray(kept, dtype=int)
+
+
+def estimate_bpm(times, values, fs):
+    """Estimate BPM from prominence-filtered peaks using median beat interval."""
+    empty = np.array([], dtype=int)
+    if len(values) < 3 or (times[-1] - times[0]) < MIN_PEAK_WINDOW_SECONDS:
+        return None, "正在偵測脈搏", empty
+
+    spread = float(np.percentile(values, 95) - np.percentile(values, 5))
+    if spread < MIN_SIGNAL_SPREAD:
+        return None, "脈搏訊號太弱", empty
+
+    peaks = find_pulse_peaks(values, fs, min_prominence=0.30 * spread)
+    if len(peaks) < 3:
+        return None, "正在偵測脈搏", peaks
+
+    intervals = np.diff(times[peaks])
+    valid = intervals[(intervals >= 60.0 / MAX_BPM) & (intervals <= 60.0 / MIN_BPM)]
+    if len(valid) < 2:
+        return None, "等待連續脈搏", peaks
+
+    median_interval = float(np.median(valid))
+    inliers = valid[np.abs(valid - median_interval) <= 0.30 * median_interval]
+    if len(inliers) < 2 or len(inliers) < 0.50 * len(valid):
+        return None, "波形尚不穩定", peaks
+
+    bpm = 60.0 / float(np.median(inliers))
+    return bpm, "已偵測到規律脈搏", peaks
 
 
 class HeartMonitor:
@@ -95,7 +239,11 @@ class HeartMonitor:
         self.root = root
         self.board = None
         self.partial = b""
-        self.samples = deque(maxlen=2500)
+        self.discard_first = True
+        self.samples = deque(maxlen=int(NOMINAL_FS * HISTORY_SECONDS) + 200)
+        self.bandpass = RealtimeBandpass()
+        self.finger = FingerDetector()
+        self.recent_bpms = deque(maxlen=3)
         self.last_tick = None
         self.elapsed = 0.0
         self.last_data_at = 0.0
@@ -105,7 +253,7 @@ class HeartMonitor:
         self.show_raw = tk.BooleanVar()
         self.bpm = tk.StringVar(value="—")
         self.status = tk.StringVar(value="尚未連線")
-        self.details = tk.StringVar(value="放上指腹並保持不動，等候約 10 秒。")
+        self.details = tk.StringVar(value="放上指腹並保持不動，約 4–5 秒即可顯示心率。")
         self.port_name = tk.StringVar(value=port)
         self.build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -155,18 +303,23 @@ class HeartMonitor:
         self.axes.set(xlim=(-PLOT_SECONDS, 0), ylim=(-2, 2), xlabel="Time (s)", ylabel="Filtered ADC")
         self.axes.grid(alpha=0.20)
         self.line, = self.axes.plot([], [], color="#00776d", linewidth=1.6)
+        self.peak_dots, = self.axes.plot([], [], "o", color="#e05a47", markersize=5)
         self.canvas = FigureCanvasTkAgg(figure, master=self.root)
         self.canvas.get_tk_widget().pack(fill="both", expand=True, padx=12)
         ttk.Label(self.root, textvariable=self.details, padding=(18, 9)).pack(fill="x")
 
     def reset_samples(self):
         self.samples.clear()
+        self.bandpass.reset()
+        self.finger.reset()
+        self.recent_bpms.clear()
         self.bpm.set("—")
         self.last_tick = None
         self.elapsed = 0.0
         self.last_data_at = 0.0
         self.last_estimate = 0.0
         self.line.set_data([], [])
+        self.peak_dots.set_data([], [])
         self.canvas.draw_idle()
 
     def connect(self):
@@ -175,6 +328,7 @@ class HeartMonitor:
             self.board = None
         self.reset_samples()
         self.partial = b""
+        self.discard_first = True
         self.connect_started = time.monotonic()
         port = self.port_name.get().strip().upper()
         try:
@@ -198,18 +352,27 @@ class HeartMonitor:
             sample = parse_sample(line)
             if sample is None:
                 continue
+            if self.discard_first:
+                # Discard the first line after opening serial in case it was truncated.
+                self.discard_first = False
+                continue
             tick, adc = sample
             if self.last_tick is not None:
                 delta_us = (tick - self.last_tick) % 2**32
                 if delta_us == 0:
                     continue
-                if delta_us > 100_000:
+                if delta_us > 1_000_000:
                     self.reset_samples()
                 else:
                     self.elapsed += delta_us / 1e6
             self.last_tick = tick
             self.last_data_at = now
-            self.samples.append((self.elapsed, adc))
+            if self.finger.update(self.elapsed, adc):
+                # Reset filter on finger contact so the large DC step does not ring.
+                self.bandpass.reset()
+                self.recent_bpms.clear()
+            filtered = self.bandpass(adc)
+            self.samples.append((self.elapsed, adc, filtered))
 
     def refresh(self):
         now = time.monotonic()
@@ -233,30 +396,58 @@ class HeartMonitor:
 
     def draw_waveform(self, now):
         self.last_render = now
-        timestamp, raw = np.asarray(self.samples, dtype=float).T
-        rate = 1 / np.median(np.diff(timestamp))
-        uniform_time = timestamp[-1] + np.arange(-int(min(timestamp[-1] - timestamp[0], HISTORY_SECONDS) * rate), 1) / rate
-        adc = np.interp(uniform_time, timestamp, raw)
-        pulse = filter_pulse(adc, rate)
-        display = uniform_time >= uniform_time[-1] - PLOT_SECONDS
+        timestamps, raw, filtered = np.asarray(self.samples, dtype=float).T
+        diffs = np.diff(timestamps)
+        positive_diffs = diffs[diffs > 0]
+        rate = 1.0 / float(np.median(positive_diffs)) if len(positive_diffs) else NOMINAL_FS
+
+        latest_t = timestamps[-1]
+        display = timestamps >= latest_t - PLOT_SECONDS
         use_raw = self.show_raw.get()
-        values = (adc if use_raw else pulse)[display]
-        self.line.set_data(uniform_time[display] - uniform_time[-1], values)
+        plot_times = timestamps[display] - latest_t
+        values = (raw if use_raw else filtered)[display]
+        self.line.set_data(plot_times, values)
         self.axes.set_ylabel("Raw ADC" if use_raw else "Filtered ADC")
         bottom, top = float(values.min()), float(values.max())
         margin = max(1.0, 0.12 * (top - bottom))
         self.axes.set_ylim(bottom - margin, top + margin)
+
+        if not self.finger.on:
+            result, message = None, "請放上手指"
+            peak_times = np.array([], dtype=float)
+            peak_values = np.array([], dtype=float)
+            self.recent_bpms.clear()
+        else:
+            start_t = max(latest_t - HR_SECONDS, self.finger.since + SETTLE_SECONDS)
+            idx = np.flatnonzero(timestamps >= start_t)
+            if len(idx) < 3:
+                result, message = None, "訊號穩定中…"
+                peaks_in_window = np.array([], dtype=int)
+            else:
+                result, message, peaks_in_window = estimate_bpm(
+                    timestamps[idx], filtered[idx], rate
+                )
+            peak_idx = idx[peaks_in_window] if len(peaks_in_window) else np.array([], dtype=int)
+            visible_peaks = peak_idx[timestamps[peak_idx] >= latest_t - PLOT_SECONDS]
+            peak_times = timestamps[visible_peaks] - latest_t
+            peak_values = filtered[visible_peaks]
+
+        if use_raw:
+            self.peak_dots.set_data([], [])
+        else:
+            self.peak_dots.set_data(peak_times, peak_values)
         self.canvas.draw_idle()
 
-        if now - self.last_estimate < 0.55:
+        if now - self.last_estimate < 0.30:
             return
         self.last_estimate = now
-        latest = adc[uniform_time >= uniform_time[-1] - 2]
-        if np.mean((latest <= 2) | (latest >= 1021)) >= 0.9:
-            result, message = None, "ADC 接近飽和"
+        if result is not None:
+            self.recent_bpms.append(result)
+            smoothed = int(round(float(np.median(self.recent_bpms))))
+            self.bpm.set(str(smoothed))
         else:
-            result, message = estimate_bpm(pulse, rate)
-        self.bpm.set(str(result) if result is not None else "—")
+            self.recent_bpms.clear()
+            self.bpm.set("—")
         self.status.set(message)
         self.details.set(
             f"{self.board.port} · {rate:.0f} Hz · A0 讀值 {round(raw[-1])} / 1023"
@@ -271,10 +462,10 @@ class HeartMonitor:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", default="COM3")
+    parser.add_argument("--port", default=None, help="序列埠（省略時自動偵測，預設 COM3）")
     args = parser.parse_args()
     root = tk.Tk()
-    HeartMonitor(root, args.port)
+    HeartMonitor(root, args.port or find_default_port())
     root.mainloop()
 
 
