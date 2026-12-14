@@ -1,3 +1,5 @@
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import csv
 import itertools
 import tempfile
@@ -71,13 +73,14 @@ class PulseTests(unittest.TestCase):
 
 class WindowTests(unittest.TestCase):
     def test_demo_record_replay(self):
-        root = ui.tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
-        app = ui.HeartMonitor(root, "COM3", demo=True)
+        self.qt = ui.QApplication.instance() or ui.QApplication([])
+        app = ui.HeartMonitor("COM3", demo=True)
+        self.addCleanup(app.close)
+        app.show()
+        self.qt.processEvents()
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "pulse.csv"
-            with patch.object(ui.filedialog, "asksaveasfilename", return_value=str(path)):
+            with patch.object(ui.QFileDialog, "getSaveFileName", return_value=(str(path), "")):
                 app.toggle_record()
             for seconds in (10, 20, 32):
                 app.player.start = time.monotonic() - seconds
@@ -87,12 +90,14 @@ class WindowTests(unittest.TestCase):
             with path.open() as stream:
                 self.assertEqual(list(csv.DictReader(stream))[-1]["peak_bpm"], "72")
             for seconds in range(5, 31, 5):
-                app.window.set(seconds)
-                app.change_window()
-                self.assertEqual(app.ax_filt.get_xlim(), (-seconds, 0))
-                self.assertAlmostEqual(len(app.raw_line.get_xdata()), seconds * 100, delta=1)
-            app.canvas.draw()
-            with patch.object(ui.filedialog, "askopenfilename", return_value=str(path)):
+                app.windows.button(seconds).click()
+                self.assertEqual(app.ax_filt.viewRange()[0], [-seconds, 0])
+                self.assertAlmostEqual(len(app.raw_line.getData()[0]), seconds * 100, delta=1)
+            png = Path(folder) / "plot.png"
+            with patch.object(ui.QFileDialog, "getSaveFileName", return_value=(str(png), "")):
+                app.save_plot()
+            self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
+            with patch.object(ui.QFileDialog, "getOpenFileName", return_value=(str(path), "")):
                 app.open_csv()
             app.toggle_play()
             app.refresh()
@@ -100,7 +105,7 @@ class WindowTests(unittest.TestCase):
             app.toggle_play()
             app.player.start -= 34
             app.refresh()
-            self.assertEqual((app.bpm.get(), app.fft.get()), ("72", "72"))
+            self.assertEqual((app.bpm.text(), app.fft.text()), ("72", "72"))
             self.assertIsNone(app.player.pending)
             app.start_demo()
             self.assertFalse(app.samples)
@@ -109,7 +114,7 @@ class WindowTests(unittest.TestCase):
             board.read.side_effect = [b"junk\n0,512\n4294962296,501\n5000,50",
                                       b"2\n5000,503\n15000,1024\n15000,504\n"]
             with patch.object(ui.serial, "Serial", return_value=board):
-                app.connect()
+                app.connect_board()
             app.read_samples(time.monotonic())
             app.read_samples(time.monotonic())
             self.assertEqual([row[1] for row in app.samples], [501, 502, 504])

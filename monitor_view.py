@@ -1,200 +1,277 @@
-"""Paper and pixel display for the pulse monitor."""
+"""Qt display and plots for the pulse monitor."""
 import random
-import tkinter as tk
+import math
 
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.figure import Figure
-from matplotlib.ticker import MaxNLocator
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QFont, QPainter, QPixmap
+from PyQt6.QtWidgets import (QWidget, QLabel, QPushButton, QButtonGroup,
+                             QHBoxLayout, QVBoxLayout, QLineEdit)
+import pyqtgraph as pg
 
 from pulse_analysis import BAND_HZ
 
-PAPER = "#e9e7db"
-INK = "#191915"
-MUTED = "#605f56"
-RULE = "#aaa99d"
-ORANGE = "#e67c50"
-RUST = "#ac4524"
-PINK = "#ea2052"
+NIGHT = "#202020"
+WHITE = "#f3f0e9"
+MUTED = "#b9b8b4"
+CORAL = "#f19372"
+PINK = "#ff2353"
+DARK = "#141414"
 MONO = "Consolas"
-CJK = "Microsoft JhengHei UI"
 
 
-def landscape(canvas, width):
-    """Draw once per resize, keeping the numeric readouts on clear paper."""
-    canvas.delete("art")
-    rng = random.Random(31)
-    cols = max(0, (width - 390) // 5)
-    for row in range(12):
-        line = []
-        for col in range(cols):
-            x = col / cols
-            height = max(0, 10 - abs(x - .32) * 35, 6 - abs(x - .15) * 32,
-                         6 - abs(x - .49) * 40, 4 - abs(x - .99) * 36)
-            depth = height + row - 11
-            if abs(depth) < .45:
-                ch = rng.choice("74-=+")
-            elif depth > 0 and rng.random() < .25 + .05 * depth:
-                ch = rng.choice("=:0--.8+·1")
+def landscape(painter, width):
+    rng = random.Random(72)
+    center = int(width * .60)
+    for _ in range(width // 4):
+        painter.fillRect(rng.randrange(width), rng.randrange(155), 1, 1, QColor("#797877"))
+    font = QFont(MONO)
+    font.setPixelSize(9)
+    painter.setFont(font)
+    step = painter.fontMetrics().horizontalAdvance("0")
+    # A ring of alternating slashes above the skyline.
+    for y in range(4, 160, 7):
+        row = []
+        for x in range(0, width, step):
+            radius = math.hypot((x-center)*.72, y-176)
+            if x < 378:
+                ch = " "
+            elif 136 < radius < 180:
+                ch = "/" if len(row) % 2 else "\\"
+            elif 182 < radius < 214 and (x//step + y//7) % 4 == 0:
+                ch = "/"
             else:
                 ch = " "
-            line.append(ch)
-        canvas.create_text(390, 138 - (11-row)*8, text="".join(line), anchor="sw",
-                           fill=MUTED, font=(MONO, -9), tags="art")
-    for row in range(3):
-        road = "".join(rng.choice("───────-:─=─.─0─8─  ") for _ in range(width//5+5))
-        canvas.create_text(0, 138+row*7, anchor="nw", text=road, fill=MUTED,
-                           font=(MONO, -9), tags="art")
-    # A tiny heart on wheels. Four pixels per cell at the native scale.
-    sprite = (
-        "   oooo   oooo    ",
-        "  orrooo oooooo   ",
-        "  orooooooooooo   ",
-        "  ooooooookoooook ",
-        "  doooooookooooo  ",
-        "   doooooooooo    ",
-        "    dooooookkk    ",
-        "     doooooo  k   ",
-        "   kk  dooo  kk   ",
-        "  k  k bddbbk  k  ",
-        " k pp kbbbbk pp k ",
-        " k pp k    k pp k ",
-        "  k  k      k  k  ",
-        "   kk        kk   ",
+            row.append(ch)
+        painter.setPen(QColor("#92918e"))
+        painter.drawText(0, y, "".join(row))
+    for y in range(78, 169, 7):
+        row = []
+        for x in range(0, width, step):
+            peak = 37 + 13*math.sin(x*.032) + 7*math.sin(x*.071) + rng.uniform(-5, 5)
+            if x < 375:
+                peak = 17 + 5*math.sin(x*.06)
+            depth = y - 168 + peak
+            if depth < 0:
+                ch = " "
+            elif depth < 8:
+                ch = rng.choice("x/=o^X:·")
+            else:
+                ch = rng.choice("/\\:..'|   " + " " * int(depth/6))
+            row.append(ch)
+        painter.setPen(QColor("#b5b4af" if y < 140 else "#828280"))
+        painter.drawText(0, y, "".join(row))
+
+    airplane = (
+        "                 bbbbbbb        ",
+        "               bbwwbbwwbb       ",
+        "               bbgwbbgwbb       ",
+        "             bbbboooooob        ",
+        " w            boooookoo         ",
+        " ww          booooooooo    w  o ",
+        " wow         dddddddddwwwwww  o ",
+        " wwww   wwwwwwwwwwwwwwwwkwkwwwd ",
+        " ooooooooooooooooooooooooooo  d ",
+        "  dddddddddddddwwwwwwwwwwwww  o ",
+        "          oo  wwwwwwww        o ",
+        "        oo  wwwwwww             ",
+        "       o   wwwww                ",
     )
-    colors = dict(o=ORANGE, r="#f8ac79", k=INK, d="#bf542f", b="#64668a", p=PAPER)
-    for j, line in enumerate(sprite):
-        for i, cell in enumerate(line):
-            if cell in colors:
-                x, y = int(width*.78) + 4*i, 86 + 4*j
-                canvas.create_rectangle(x, y, x+4, y+4, fill=colors[cell], outline="", tags="art")
-    canvas.tag_lower("art")
+    palette = dict(w=WHITE, o=CORAL, b="#996b41", d="#c25e45", k=DARK, g="#adaba4")
+    for j, row in enumerate(airplane):
+        for i, cell in enumerate(row):
+            if cell in palette:
+                painter.fillRect(center-64+4*i, 57+4*j, 4, 4, QColor(palette[cell]))
 
 
-def header(app):
-    top = tk.Canvas(app.root, height=160, bg=PAPER, highlightthickness=0)
-    top.pack(fill="x")
-    top.bind("<Configure>", lambda event: landscape(top, event.width))
-    top.create_text(24, 22, text="PULSE  /  01", anchor="w", font=(MONO, -20, "bold"), fill=INK)
-    top.create_text(183, 22, text="脈搏監測", anchor="w", font=(CJK, -15, "bold"), fill=INK)
-    for x, title, value, color in ((24, "PEAK  波峰", app.bpm, INK),
-                                   (209, "FFT  頻譜", app.fft, RUST)):
-        top.create_text(x, 56, anchor="w", text=title, font=(MONO, -14, "bold"), fill=MUTED)
-        tk.Label(top, textvariable=value, font=(MONO, -60, "bold"), bg=PAPER,
-                 fg=color, padx=0, pady=0).place(x=x-2, y=98, anchor="w")
-        top.create_text(x+106, 110, anchor="w", text="BPM", font=(MONO, -15, "bold"), fill=color)
-    badge = tk.Frame(top, bg=INK, padx=12, pady=7)
-    badge.place(relx=1, x=-22, y=14, anchor="ne")
-    tk.Label(badge, text="■", fg=ORANGE, bg=INK, font=(MONO, -16)).pack(side="left")
-    tk.Label(badge, textvariable=app.source, fg=PAPER, bg=INK, wraplength=310,
-             font=(CJK, -14, "bold")).pack(side="left", padx=(8, 0))
-    tk.Frame(app.root, bg=PINK, height=3).pack(fill="x")
+class Sky(QWidget):
+    def __init__(self, app):
+        super().__init__()
+        self.setFixedHeight(170)
+        self.sky = QPixmap()
+        label = QLabel("PULSE  /  01    脈搏監測", self)
+        label.setStyleSheet("font: bold 18px Consolas;")
+        label.setGeometry(24, 6, 310, 32)
+        for x, name, value, color in [(24, "PEAK  波峰", app.bpm, WHITE),
+                                      (202, "FFT  頻譜", app.fft, CORAL)]:
+            title = QLabel(name, self)
+            title.setGeometry(x, 46, 140, 20)
+            title.setStyleSheet(f"color:{MUTED}; font:bold 14px Consolas;")
+            value.setParent(self)
+            value.setGeometry(x-2, 58, 108, 76)
+            value.setStyleSheet(f"color:{color}; font:bold 60px Consolas;")
+            unit = QLabel("BPM", self)
+            unit.setGeometry(x+106, 98, 47, 24)
+            unit.setStyleSheet(f"color:{color}; font:bold 15px Consolas;")
+        self.source = app.source
+        self.source.setParent(self)
+        self.source.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.source.setStyleSheet(f"background:{DARK};padding:8px;color:{WHITE};")
+
+    def resizeEvent(self, event):
+        self.sky = QPixmap(self.size())
+        self.sky.fill(QColor(NIGHT))
+        painter = QPainter(self.sky)
+        landscape(painter, self.width())
+        painter.fillRect(0, 167, self.width(), 3, QColor(PINK))
+        painter.end()
+        self.source.setGeometry(self.width()-260, 13, 240, 36)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self.sky)
+        painter.end()
 
 
-def button(parent, text, command, bg=PAPER, disabled=False):
-    btn = tk.Button(parent, text=text, command=command, bg=bg, fg=PAPER if bg == INK else INK,
-                    activebackground=ORANGE if bg != ORANGE else INK,
-                    activeforeground=INK if bg != ORANGE else PAPER, disabledforeground="#88877c",
-                    font=(CJK, -14, "bold"), cursor="hand2", relief="flat", bd=0,
-                    highlightthickness=0, pady=5, state="disabled" if disabled else "normal")
+def button(text, action=None, accent=False):
+    btn = QPushButton(text)
+    btn.setProperty("accent", accent)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setMinimumHeight(34)
+    if action:
+        btn.clicked.connect(action)
     return btn
 
 
-def controls(app, panel):
-    def section(title):
-        tk.Label(panel, text=title, anchor="w", fg=MUTED, bg=PAPER,
-                 font=(MONO, -14, "bold")).pack(fill="x", pady=(10, 4))
+def controls(app):
+    panel = QWidget()
+    panel.setObjectName("controls")
+    panel.setFixedWidth(268)
+    layout = QVBoxLayout(panel)
+    layout.setContentsMargins(17, 8, 17, 8)
+    layout.setSpacing(7)
+    layout.addStretch()
 
-    def row():
-        line = tk.Frame(panel, bg=INK, padx=1, pady=1)
-        line.pack(fill="x", pady=3)
-        line.columnconfigure((0, 1), weight=1, uniform="pair")
-        return line
+    def heading(title):
+        label = QLabel(title)
+        label.setStyleSheet(f"color:{MUTED};font:bold 14px Consolas;")
+        layout.addWidget(label)
 
-    section("01 / INPUT   訊號來源")
-    line = row()
-    port = tk.Entry(line, textvariable=app.port_name, bg=PAPER, fg=INK,
-                    font=(MONO, -16), justify="center", relief="flat", width=7)
-    port.grid(row=0, column=0, sticky="nsew")
-    port.bind("<Return>", lambda _: app.connect())
-    button(line, "連線／重連", app.connect, INK).grid(row=0, column=1, sticky="ew")
-    app.demo_btn = button(row(), "▶   Demo   模擬訊號", app.start_demo, ORANGE)
-    app.demo_btn.pack(fill="x")
-    line = row()
-    button(line, "開啟 CSV", app.open_csv).grid(row=0, column=0, sticky="ew")
-    app.pause_play = button(line, "暫停回放", app.toggle_play, disabled=True)
-    app.pause_play.grid(row=0, column=1, sticky="ew", padx=(1, 0))
+    def row(*widgets):
+        line = QHBoxLayout()
+        line.setSpacing(4)
+        for widget in widgets:
+            line.addWidget(widget, 1)
+        layout.addLayout(line)
 
-    section("02 / WINDOW   波形秒數")
-    line = row()
-    line.columnconfigure(tuple(range(6)), weight=1, uniform="seconds")
-    for i, seconds in enumerate(range(5, 31, 5)):
-        tk.Radiobutton(line, text=str(seconds), variable=app.window, value=seconds,
-                       command=app.change_window, indicatoron=False, font=(MONO, -15, "bold"),
-                       bg=PAPER, fg=INK, selectcolor=ORANGE, activebackground=ORANGE,
-                       relief="flat", offrelief="flat", bd=0, highlightthickness=0,
-                       cursor="hand2", pady=5).grid(row=0, column=i, sticky="ew", padx=(int(i>0), 0))
+    heading("01 / INPUT   訊號來源")
+    app.port_name = QLineEdit()
+    app.port_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    app.port_name.returnPressed.connect(app.connect_board)
+    row(app.port_name, button("連線／重連", app.connect_board))
+    app.demo_btn = button("▶   Demo   模擬訊號", app.start_demo, True)
+    layout.addWidget(app.demo_btn)
+    app.pause_play = button("暫停回放", app.toggle_play)
+    row(button("開啟 CSV", app.open_csv), app.pause_play)
+    layout.addSpacing(10)
+    heading("02 / WINDOW   波形秒數")
+    app.windows = QButtonGroup(panel)
+    buttons = []
+    for seconds in range(5, 31, 5):
+        btn = button(str(seconds))
+        btn.setCheckable(True)
+        btn.setMinimumWidth(0)
+        app.windows.addButton(btn, seconds)
+        buttons.append(btn)
+    app.windows.idClicked.connect(app.change_window)
+    row(*buttons)
+    layout.addSpacing(10)
+    heading("03 / SAVE   資料儲存")
+    app.record_btn = button("開始錄製", app.toggle_record)
+    app.pause_rec = button("暫停錄製", app.toggle_pause)
+    app.pause_rec.setEnabled(False)
+    row(app.record_btn, app.pause_rec)
+    layout.addWidget(button("匯出波形 PNG", app.save_plot))
+    app.record_status.setStyleSheet(f"color:{CORAL};font-size:13px;")
+    app.record_status.setWordWrap(True)
+    app.record_status.setFixedHeight(38)
+    layout.addWidget(app.record_status)
+    layout.addStretch()
+    return panel
 
-    section("03 / SAVE   資料儲存")
-    line = row()
-    app.record_btn = button(line, "開始錄製", app.toggle_record, INK)
-    app.record_btn.grid(row=0, column=0, sticky="ew")
-    app.pause_rec = button(line, "暫停錄製", app.toggle_pause, disabled=True)
-    app.pause_rec.grid(row=0, column=1, sticky="ew", padx=(1, 0))
-    button(row(), "匯出波形 PNG", app.save_plot).pack(fill="x")
-    tk.Label(panel, textvariable=app.record_status, font=(CJK, -13), bg=PAPER,
-             fg=RUST, anchor="w", justify="left", wraplength=224).pack(fill="x", pady=5)
+
+def make_charts(app):
+    app.charts = QWidget()
+    app.charts.setObjectName("plots")
+    stack = QVBoxLayout(app.charts)
+    stack.setContentsMargins(18, 12, 15, 10)
+    stack.setSpacing(5)
+
+    def plot(title, unit, limits):
+        captions = QHBoxLayout()
+        name = QLabel(title)
+        name.setStyleSheet("font:bold 14px Consolas")
+        captions.addWidget(name)
+        captions.addStretch()
+        units = QLabel(unit)
+        units.setStyleSheet(f"font:13px Consolas;color:{MUTED}")
+        captions.addWidget(units)
+        stack.addLayout(captions)
+        graph = pg.PlotWidget(background=NIGHT)
+        graph.setMinimumSize(0, 0)
+        graph.setMouseEnabled(x=False, y=False)
+        graph.setMenuEnabled(False)
+        graph.hideButtons()
+        graph.showGrid(x=True, y=True, alpha=.18)
+        graph.setYRange(*limits, padding=0)
+        graph.getAxis("left").setWidth(42)
+        for side in ("bottom", "left"):
+            axis = graph.getAxis(side)
+            axis.setTextPen(MUTED)
+            axis.setPen("#767673")
+            axis.setTickFont(QFont(MONO, 9))
+        stack.addWidget(graph, 1)
+        return graph
+
+    app.ax_raw = plot("01   RAW / ADC", "TIME  [s]", (0, 1023))
+    app.ax_filt = plot("02   FILTERED / PPG", "TIME  [s]", (-2, 2))
+    app.ax_spec = plot("03   SPECTRUM / FFT", "FREQ  [Hz]", (0, 1))
+    app.ax_spec.setXRange(0, BAND_HZ[1], padding=0)
+    app.raw_line = app.ax_raw.plot(pen=pg.mkPen("#c6c5bd", width=1.25), antialias=True)
+    app.filt_line = app.ax_filt.plot(pen=pg.mkPen(WHITE, width=1.8), antialias=True)
+    app.spec_line = app.ax_spec.plot(pen=pg.mkPen(CORAL, width=1.8), antialias=True)
+    marker = dict(pen=None, symbol="s", symbolBrush=PINK, symbolPen=None, symbolSize=7)
+    app.peak_dots = app.ax_filt.plot(**marker)
+    app.spec_peak = app.ax_spec.plot(**marker)
 
 
 def build_view(app):
-    root = app.root
-    root.title("PULSE 01  |  即時脈搏監測")
-    root.configure(bg=PAPER)
-    root.geometry(f"{min(1120, root.winfo_screenwidth()-40)}x{min(800, root.winfo_screenheight()-90)}")
-    root.minsize(800, 640)
-    header(app)
-    footer = tk.Frame(root, bg=INK, padx=16, pady=8)
-    footer.pack(side="bottom", fill="x")
-    tk.Label(footer, textvariable=app.status, bg=INK, fg="#ff996b",
-             font=(CJK, -14, "bold")).pack(side="left")
-    tk.Label(footer, textvariable=app.details, bg=INK, fg=PAPER,
-             font=(CJK, -13), anchor="e").pack(side="right", fill="x", expand=True)
-
-    panel = tk.Frame(root, bg=PAPER, width=270)
-    panel.pack(side="right", fill="y")
-    panel.pack_propagate(False)
-    tk.Frame(root, width=1, bg=RULE).pack(side="right", fill="y", pady=14)
-    inner = tk.Frame(panel, bg=PAPER)
-    inner.pack(fill="x", padx=18, expand=True)
-    controls(app, inner)
-
-    fig = Figure(figsize=(7, 5), facecolor=PAPER)
-    fig.subplots_adjust(left=.105, right=.96, top=.925, bottom=.075, hspace=.76)
-    app.ax_raw = fig.add_subplot(311)
-    app.ax_filt = fig.add_subplot(312, sharex=app.ax_raw)
-    app.ax_spec = fig.add_subplot(313)
-    for ax, title, unit in ((app.ax_raw, "01   RAW / ADC", "TIME  [s]"),
-                            (app.ax_filt, "02   FILTERED / PPG", "TIME  [s]"),
-                            (app.ax_spec, "03   SPECTRUM / FFT", "FREQ  [Hz]")):
-        ax.set_facecolor(PAPER)
-        ax.grid(color=RULE, linestyle=(0, (2, 4)), linewidth=.65)
-        ax.set_axisbelow(True)
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=4, prune="both"))
-        for side, spine in ax.spines.items():
-            spine.set_visible(side == "bottom")
-            spine.set_color(MUTED)
-        ax.tick_params(colors=MUTED, labelsize=8, length=0, pad=5)
-        for label in ax.get_xticklabels() + ax.get_yticklabels():
-            label.set_fontfamily("DejaVu Sans Mono")
-        ax.set_title(title, loc="left", fontfamily="DejaVu Sans Mono", fontsize=10,
-                     fontweight="bold", color=INK)
-        ax.set_title(unit, loc="right", fontfamily="DejaVu Sans Mono", fontsize=8, color=MUTED)
-    app.ax_raw.set(xlim=(-app.window.get(), 0), ylim=(0, 1023))
-    app.ax_filt.set_ylim(-2, 2)
-    app.ax_spec.set(xlim=(0, BAND_HZ[1]), ylim=(0, 1))
-    app.raw_line, = app.ax_raw.plot([], [], color=MUTED, lw=1.1)
-    app.filt_line, = app.ax_filt.plot([], [], color=INK, lw=1.6)
-    app.spec_line, = app.ax_spec.plot([], [], color=RUST, lw=1.5)
-    app.peak_dots, = app.ax_filt.plot([], [], "s", color=PINK, markersize=5, clip_on=False)
-    app.spec_peak, = app.ax_spec.plot([], [], "s", color=PINK, markersize=5, clip_on=False)
-    app.canvas = FigureCanvasTkAgg(fig, master=root)
-    app.canvas.get_tk_widget().pack(fill="both", expand=True, padx=6)
+    app.setWindowTitle("PULSE 01  |  即時脈搏監測")
+    app.setMinimumSize(800, 640)
+    app.resize(1120, 800)
+    app.resize(app.size().boundedTo(app.screen().availableGeometry().size() * .93))
+    app.setStyleSheet(f"""
+        QWidget {{color:{WHITE};font:14px 'Microsoft JhengHei UI';}}
+        HeartMonitor, #plots {{background:{NIGHT};}}
+        #controls {{border-left:1px solid #494947;}}
+        #footer {{background:{DARK};}}
+        QLineEdit, QPushButton {{background:#272727;border:1px solid #777673;
+                              min-height:32px;font-weight:bold;}}
+        QPushButton:hover, QLineEdit:focus {{border-color:{CORAL};}}
+        QPushButton[accent=true], QPushButton:checked {{
+            background:{CORAL};color:{DARK};border-color:{CORAL};}}
+        QPushButton:pressed {{background:#fbb39a;color:{DARK};}}
+        QPushButton:disabled {{color:#959493;border-color:#484846;background:{NIGHT};}}
+    """)
+    layout = QVBoxLayout(app)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+    app.bpm, app.fft, app.source = QLabel("—"), QLabel("—"), QLabel()
+    app.record_status = QLabel("未錄製")
+    layout.addWidget(Sky(app))
+    body = QHBoxLayout()
+    body.setSpacing(0)
+    make_charts(app)
+    body.addWidget(app.charts, 1)
+    body.addWidget(controls(app))
+    layout.addLayout(body, 1)
+    footer = QWidget()
+    footer.setObjectName("footer")
+    bar = QHBoxLayout(footer)
+    bar.setContentsMargins(18, 10, 18, 10)
+    app.status, app.details = QLabel(), QLabel()
+    app.status.setStyleSheet(f"font-weight:bold;color:{CORAL};")
+    app.details.setStyleSheet("font-size:13px;")
+    bar.addWidget(app.status)
+    bar.addStretch()
+    bar.addWidget(app.details)
+    layout.addWidget(footer)

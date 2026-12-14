@@ -4,7 +4,7 @@
 
 ## 開始使用
 
-Windows 需有 Python、Tkinter 和可用的 `python` 指令。啟動腳本會檢查 NumPy、Matplotlib、pyserial，缺少套件時需要網路。
+Windows 需有 Python 3.9 以上版本和可用的 `python` 指令。啟動腳本會檢查 NumPy、PyQt6、PyQtGraph、pyserial，缺少套件時需要網路。
 
 - 雙擊 `Run-Demo.cmd` 直接展示 72 BPM，不會嘗試開啟序列埠。72 BPM 對應 1.2 Hz，方便對照時間與頻率。模擬訊號含次峰、低頻漂移及固定種子的雜訊。
 - 使用 Arduino 時，先上傳 `analogread/analogread.ino`，關閉其他序列監控視窗，雙擊 `Run-HeartMonitor.cmd`。必要時修改 COM 埠再按「連線／重連」。
@@ -37,7 +37,7 @@ Windows 需有 Python、Tkinter 和可用的 `python` 指令。啟動腳本會�
 ## 模組與測試
 
 - `heart_monitor.py` 負責序列埠、資料來源切換和即時畫面更新。
-- `monitor_view.py` 負責 Tk 版面、像素插圖、控制按鈕和三張圖表的樣式。
+- `monitor_view.py` 負責 Qt 6 版面、像素插圖、控制按鈕和三張圖表的樣式。
 - `pulse_analysis.py` 負責接觸判斷、濾波、波峰、FFT 及一致性提示。
 - `pulse_io.py` 負責模擬訊號、錄製及 CSV 回放。
-- 安裝相依套件後執行 `python -m unittest -v test_monitor`。介面測試需要圖形桌面，使用隱藏視窗與模擬序列埠，不需要實體 Arduino。
+- 安裝相依套件後執行 `python -m unittest -v test_monitor`。介面測試使用 Qt 離屏模式與模擬序列埠，不需要實體 Arduino。
