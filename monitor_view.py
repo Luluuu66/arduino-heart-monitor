@@ -200,9 +200,10 @@ def make_charts(app):
         section.addWidget(graph, 1)
         return graph, section
 
-    app.ax_filt, main = plot("脈搏波形", "PPG    0.5–5 Hz    /    s", (-2, 2))
-    app.ax_raw, raw = plot("原始訊號", "ADC    /    s", (0, 1023))
-    app.ax_spec, spec = plot("頻譜", "FFT    /    Hz", (0, 1))
+    band = f"帶通濾波 {BAND_HZ[0]:g}–{BAND_HZ[1]:g} Hz"
+    app.ax_filt, main = plot("濾波後脈搏波形", band, (-2, 2))
+    app.ax_raw, raw = plot("原始訊號", "ADC", (0, 1023))
+    app.ax_spec, spec = plot("頻譜分析", "FFT", (0, 1))
     stack.addLayout(main, 2)
     pair = QVBoxLayout()
     pair.setSpacing(17)
