@@ -2,9 +2,27 @@
 
 用來觀察紅外光感測器的原始 ADC、濾波波形和頻譜，並比較波峰法與 FFT 的心率估測。也可以不接硬體，使用模擬訊號練習錄製和回放。
 
-## 開始使用
+## 電腦教室快速啟動
 
-Windows 需有 Python 3.9 以上版本和可用的 `python` 指令。啟動腳本會檢查 NumPy、PyQt6、PyQtGraph、pyserial，缺少套件時需要網路。
+1. 在 Windows 10／11 x64 下載 [main 分支 ZIP](https://github.com/Luluuu66/arduino-heart-monitor/archive/refs/heads/main.zip)，將**整個資料夾解壓縮**到桌面或其他可寫入的位置。
+2. 雙擊 `Run-Demo.cmd` 就能展示模擬心率。已準備好 Arduino 時，雙擊 `Run-HeartMonitor.cmd`。
+3. 首次執行請保持連網並等待視窗開啟。CMD 會在專案內下載並核對 uv，準備 Python 3.12 及安裝套件。無需預先安裝 Python 或 Conda，也不用改路徑。
+
+啟動檔會重用同一資料夾內的 `.runtime` 和 `.venv`。換電腦或搬移資料夾時請重新解壓原始 ZIP。若教室限制執行 CMD、PowerShell、curl 或禁止從 GitHub、PyPI 下載，請使用校方允許的環境。請勿直接在 ZIP 中執行。
+
+## 選用 Conda
+
+已有 Anaconda 或 Miniconda 時，可在解壓後的專案資料夾開啟 Anaconda Prompt，執行下列指令。首次建立環境需連網。Conda 透過 conda-forge 安裝 Python 3.12 與 pip，再由 pip 讀取同一份 `requirements.txt`。
+
+```bat
+conda env create -f environment.yml
+conda activate arduino-heart-monitor
+python heart_monitor.py --demo
+```
+
+往後只需啟用環境並執行 Python 程式。連接硬體時執行 `python heart_monitor.py`。要更新已建立的環境可執行 `conda env update -n arduino-heart-monitor -f environment.yml`。CMD 會使用自己的專案環境，使用 Conda 時直接執行 Python 即可。
+
+## 操作
 
 - 雙擊 `Run-Demo.cmd` 直接展示 72 BPM，不會嘗試開啟序列埠。72 BPM 對應 1.2 Hz，方便對照時間與頻率。模擬訊號含次峰、低頻漂移及固定種子的雜訊。
 - 使用 Arduino 時，先上傳 `analogread/analogread.ino`，關閉其他序列監控視窗，雙擊 `Run-HeartMonitor.cmd`。必要時修改 COM 埠再按「連線／重連」。
@@ -37,7 +55,7 @@ Windows 需有 Python 3.9 以上版本和可用的 `python` 指令。啟動腳�
 ## 模組與測試
 
 - `heart_monitor.py` 負責序列埠、資料來源切換和即時畫面更新。
-- `monitor_view.py` 負責 Qt 6 版面、像素插圖、控制按鈕和三張圖表的樣式。
+- `monitor_view.py` 負責 Qt 6 版面、字元波帶、控制按鈕和三張圖表的樣式。
 - `pulse_analysis.py` 負責接觸判斷、濾波、波峰、FFT 及一致性提示。
 - `pulse_io.py` 負責模擬訊號、錄製及 CSV 回放。
-- 安裝相依套件後執行 `python -m unittest -v test_monitor`。介面測試使用 Qt 離屏模式與模擬序列埠，不需要實體 Arduino。
+- 首次啟動完成後，在專案資料夾執行 `.\.venv\Scripts\python.exe -m unittest -v test_monitor`。介面測試使用 Qt 離屏模式與模擬序列埠，不需要實體 Arduino。
