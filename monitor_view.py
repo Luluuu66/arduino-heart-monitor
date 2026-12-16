@@ -1,298 +1,276 @@
-"""Qt display and plots for the pulse monitor."""
-import numpy as np
+"""Pulse monitor interface, built with Qt 6 and PyQtGraph."""
+from math import sin, pi
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont, QPainter
-from PyQt6.QtWidgets import (QWidget, QLabel, QPushButton, QButtonGroup,
-                             QHBoxLayout, QVBoxLayout, QLineEdit)
+from PyQt6.QtCore import Qt, QRectF
+from PyQt6.QtGui import QColor, QFont, QPainter, QLinearGradient, QPainterPath, QPicture
+from PyQt6.QtWidgets import (QWidget, QLabel, QPushButton, QButtonGroup, QHBoxLayout,
+                             QVBoxLayout, QLineEdit, QSizePolicy)
 import pyqtgraph as pg
 
 from pulse_analysis import BAND_HZ
 
-NIGHT = "#202020"
-WHITE = "#f3f0e9"
-MUTED = "#b9b8b4"
-CORAL = "#f19372"
-PINK = "#ff2353"
-DARK = "#141414"
+GROUND = "#f3f8fb"
+INK = "#16364b"
+SOFT = "#526e80"
+TEAL = "#007e80"
+IRIS = "#6650bc"
 MONO = "Consolas"
 
 
-def button(text, action=None, accent=False):
+class FileLabel(QLabel):
+    def setText(self, text):
+        self.full_text = text
+        self.setToolTip(text)
+        super().setText(self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, self.width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(getattr(self, "full_text", self.text()))
+
+
+def label(text, size=14, color=INK, bold=False, mono=False, elide=False):
+    item = FileLabel(text) if elide else QLabel(text)
+    item.setTextFormat(Qt.TextFormat.PlainText)
+    face = MONO if mono else "Microsoft JhengHei UI"
+    item.setStyleSheet(f"color:{color};font:{'bold' if bold else 'normal'} {size}px '{face}';")
+    return item
+
+
+def button(text, action=None, role="quiet"):
     btn = QPushButton(text)
-    btn.setProperty("accent", accent)
+    btn.setProperty("role", role)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setMinimumHeight(34)
     if action:
         btn.clicked.connect(action)
     return btn
 
 
-def controls(app):
-    panel = QWidget()
-    panel.setObjectName("controls")
-    panel.setFixedWidth(276)
-    layout = QVBoxLayout(panel)
-    layout.setContentsMargins(17, 8, 17, 8)
-    layout.setSpacing(7)
-    layout.addStretch()
-    readings = QHBoxLayout()
-    for name, value in (("PEAK / 波峰", app.bpm), ("FFT / 頻譜", app.fft)):
-        column = QVBoxLayout()
-        title = QLabel(name)
-        title.setStyleSheet(f"color:{MUTED};font:bold 13px Consolas;")
-        column.addWidget(title)
-        column.addWidget(value)
-        readings.addLayout(column)
-    layout.addLayout(readings)
-    unit = QLabel("BPM  ·  每分鐘脈搏")
-    unit.setStyleSheet(f"color:{MUTED};font:12px Consolas;")
-    layout.addWidget(unit)
-    divider = QWidget()
-    divider.setFixedHeight(1)
-    divider.setStyleSheet("background:#60605c;")
-    layout.addWidget(divider)
-    layout.addStretch()
+class Ribbon(QWidget):
+    """Decorative type texture, separate from the measured data."""
+    def __init__(self, app):
+        super().__init__()
+        self.setMinimumHeight(148)
+        self.setMaximumHeight(186)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(30, 12, 20, 12)
+        row.setSpacing(25)
+        for title, value, color in (("波峰法   /   PEAK", app.bpm, TEAL),
+                                     ("頻譜法   /   FFT", app.fft, IRIS)):
+            metric = QVBoxLayout()
+            metric.setSpacing(0)
+            metric.addStretch()
+            metric.addWidget(label(title, 14, color, True))
+            numbers = QHBoxLayout()
+            numbers.setSpacing(6)
+            numbers.addWidget(value)
+            unit = label("BPM", 15, color, True, True)
+            unit.setContentsMargins(0, 0, 0, 19)
+            numbers.addWidget(unit, 0, Qt.AlignmentFlag.AlignBottom)
+            numbers.addStretch()
+            numbers.addStrut(82)
+            metric.addSpacing(2)
+            metric.addLayout(numbers)
+            metric.addStretch()
+            cell = QWidget()
+            cell.setLayout(metric)
+            cell.setFixedWidth(177)
+            row.addWidget(cell)
+        row.addStretch(1)
 
-    def heading(title):
-        label = QLabel(title)
-        label.setStyleSheet(f"color:{MUTED};font:bold 14px Consolas;")
-        layout.addWidget(label)
-
-    def row(*widgets):
-        line = QHBoxLayout()
-        line.setSpacing(4)
-        for widget in widgets:
-            line.addWidget(widget, 1)
-        layout.addLayout(line)
-
-    heading("A  / INPUT   訊號來源")
-    app.port_name = QLineEdit()
-    app.port_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    app.port_name.returnPressed.connect(app.connect_board)
-    row(app.port_name, button("連線／重連", app.connect_board))
-    app.demo_btn = button("▶   Demo   模擬訊號", app.start_demo)
-    layout.addWidget(app.demo_btn)
-    app.pause_play = button("暫停回放", app.toggle_play)
-    row(button("開啟 CSV", app.open_csv), app.pause_play)
-    layout.addStretch()
-    heading("B  / WINDOW   波形秒數")
-    app.windows = QButtonGroup(panel)
-    buttons = []
-    for seconds in range(5, 31, 5):
-        btn = button(str(seconds))
-        btn.setCheckable(True)
-        btn.setMinimumWidth(0)
-        app.windows.addButton(btn, seconds)
-        buttons.append(btn)
-    app.windows.idClicked.connect(app.change_window)
-    row(*buttons)
-    layout.addStretch()
-    heading("C  / SAVE   資料儲存")
-    app.record_btn = button("開始錄製", app.toggle_record, True)
-    app.pause_rec = button("暫停錄製", app.toggle_pause)
-    app.pause_rec.setEnabled(False)
-    row(app.record_btn, app.pause_rec)
-    layout.addWidget(button("匯出波形 PNG", app.save_plot))
-    app.record_status.setStyleSheet(f"color:{CORAL};font-size:13px;")
-    app.record_status.setWordWrap(True)
-    app.record_status.setFixedHeight(38)
-    layout.addWidget(app.record_status)
-    layout.addStretch()
-    return panel
-
-
-
-PAPER = "#eae9de"
-INK = "#24251f"
-GRAPHITE = "#595b52"
-RUST = "#ae4625"
-DIGITS = {
-    "0": (14,17,19,21,25,17,14), "1": (4,12,4,4,4,4,14),
-    "2": (14,17,1,2,4,8,31), "3": (30,1,1,14,1,1,30),
-    "4": (2,6,10,18,31,2,2), "5": (31,16,16,30,1,1,30),
-    "6": (14,16,16,30,17,17,14), "7": (31,1,2,4,8,8,8),
-    "8": (14,17,17,14,17,17,14), "9": (14,17,17,15,1,1,14),
-    "—": (0,0,0,31,0,0,0),
-}
-
-
-class Readout(QLabel):
-    """Keep the measurement as accessible text while painting a 5 x 7 matrix."""
-    def __init__(self, color):
-        super().__init__("—")
-        self.ink = QColor(color)
-        self.setFixedHeight(50)
-        self.setMinimumWidth(106)
+    def resizeEvent(self, event):
+        self.art = None
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        for index, char in enumerate(self.text()):
-            for row, bits in enumerate(DIGITS.get(char, DIGITS["—"])):
-                for col in range(5):
-                    if bits & (16 >> col):
-                        painter.fillRect(36*index + 6*col, 5+6*row, 5, 5, self.ink)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if getattr(self, "art", None) is None:
+            self.art = self.draw_ribbon()
+        painter.drawPicture(0, 0, self.art)
         painter.end()
 
-
-class PulsePlot(pg.PlotWidget):
-    """A low-contrast character fill between the filtered trace and zero."""
-    trace = None
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.trace is None:
-            return
-        x, y = self.trace.getData()
-        if x is None or len(x) < 2:
-            return
-        view = self.getViewBox()
-        rect = view.sceneBoundingRect()
-        (left, right), (lo, hi) = view.viewRange()
-        if not lo < 0 < hi or rect.width() < 10:
-            return
-        painter = QPainter(self.viewport())
-        painter.setClipRect(rect)
+    def draw_ribbon(self):
+        picture = QPicture()
+        p = QPainter(picture)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        mask = QPainterPath()
+        mask.addRoundedRect(QRectF(self.rect()), 28, 28)
+        wash = QLinearGradient(0, 0, w, h)
+        wash.setColorAt(0, QColor("#d2f4ed"))
+        wash.setColorAt(.48, QColor("#e0f2f9"))
+        wash.setColorAt(1, QColor("#e4defc"))
+        p.fillPath(mask, wash)
+        p.setClipPath(mask)
         font = QFont(MONO)
         font.setPixelSize(10)
-        painter.setFont(font)
-        dx, dy = 6, 9
-        n = int(rect.width()/dx)
-        sample = left + (np.arange(n)+.5) * dx * (right-left) / rect.width()
-        edge = (right-left) * dx * .45 / rect.width()
-        values = np.interp([sample-edge, sample, sample+edge], x, y, left=0, right=0)
-        zero = rect.top() + hi*rect.height()/(hi-lo)
-        height = values * rect.height()/(hi-lo)
-        for sign in (1, -1):
-            inside = (sign * height).min(axis=0)
-            for level in range(int(max(inside)/dy)):
-                char = ".:+=#"[min(level//3, 4)]
-                painter.setPen(QColor("#909187" if level > 3 else "#a7a89c"))
-                baseline = round(zero-sign*(level+.5)*dy+3)
-                for col in np.flatnonzero(inside > (level+1)*dy+2):
-                    painter.drawText(round(rect.left()+int(col)*dx), baseline, char)
-        painter.end()
+        p.setFont(font)
+        start = 420
+        for j in range(19):
+            v = j / 18
+            for x in range(start, w, 7):
+                u = (x-start) / max(1, w-start)
+                y = h * (.5 + .25*sin(2*pi*(u*1.22 + v*.37)) +
+                         .11*sin(2*pi*(u*2.15 - v*.25)) + (v-.5)*.21)
+                color = QColor(TEAL if j < 9 else IRIS)
+                color.setAlphaF(min(1, u*4) * (.36 + .52*abs(2*v-1)))
+                p.setPen(color)
+                glyph = ".:·+*"[int((.5+.49*sin(12*u + 3*v))*5)]
+                p.drawText(x, round(y), glyph)
+        p.end()
+        return picture
+
+
+def header(app):
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    logo = QHBoxLayout()
+    logo.setSpacing(3)
+    for i, height in enumerate((9, 19, 32, 22, 12)):
+        stroke = QWidget()
+        stroke.setFixedSize(5, height)
+        stroke.setStyleSheet(f"background:{TEAL if i < 3 else IRIS};border-radius:2px;")
+        logo.addWidget(stroke)
+    row.addLayout(logo)
+    row.addSpacing(4)
+    row.addWidget(label("Pulse", 25, INK, True))
+    row.addWidget(label("脈搏監測", 14, SOFT))
+    row.addStretch()
+    app.port_name = QLineEdit()
+    app.port_name.setFixedWidth(82)
+    app.port_name.setToolTip("Arduino 序列埠")
+    app.port_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    app.port_name.returnPressed.connect(app.connect_board)
+    row.addWidget(app.port_name)
+    row.addWidget(button("連線", app.connect_board, "soft"))
+    app.demo_btn = button("模擬", app.start_demo)
+    row.addWidget(app.demo_btn)
+    row.addWidget(button("開啟 CSV", app.open_csv))
+    app.pause_play = button("暫停回放", app.toggle_play)
+    row.addWidget(app.pause_play)
+    return row
+
+
+def window_selector(app):
+    row = QHBoxLayout()
+    row.setSpacing(4)
+    app.source = label("", 14, SOFT, True, elide=True)
+    app.source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    row.addWidget(app.source, 1)
+    row.addWidget(label("顯示秒數", 13, SOFT))
+    row.addSpacing(6)
+    app.windows = QButtonGroup(app)
+    for seconds in range(5, 31, 5):
+        btn = button(str(seconds), role="time")
+        btn.setCheckable(True)
+        btn.setFixedSize(34, 32)
+        app.windows.addButton(btn, seconds)
+        row.addWidget(btn)
+    app.windows.idClicked.connect(app.change_window)
+    return row
 
 
 def make_charts(app):
     app.charts = QWidget()
     app.charts.setObjectName("plots")
-    stack = QVBoxLayout(app.charts)
-    stack.setContentsMargins(20, 16, 20, 15)
-    stack.setSpacing(18)
+    stack = QHBoxLayout(app.charts)
+    stack.setContentsMargins(0, 4, 0, 4)
+    stack.setSpacing(28)
 
-    def plot(title, unit, limits, main=False):
+    def plot(title, unit, limits):
         section = QVBoxLayout()
-        section.setSpacing(8)
+        section.setSpacing(7)
         captions = QHBoxLayout()
-        name = QLabel(title)
-        name.setStyleSheet(f"color:{INK};font:bold {16 if main else 14}px Consolas;")
-        captions.addWidget(name)
+        captions.addWidget(label(title, 15, INK, True))
         captions.addStretch()
-        units = QLabel(unit)
-        units.setStyleSheet(f"font:12px Consolas;color:{GRAPHITE};")
-        captions.addWidget(units)
+        captions.addWidget(label(unit, 13, SOFT, mono=True))
         section.addLayout(captions)
-        graph = (PulsePlot if main else pg.PlotWidget)(background=PAPER)
+        graph = pg.PlotWidget(background=GROUND)
         graph.setMinimumSize(0, 0)
         graph.setMouseEnabled(x=False, y=False)
         graph.setMenuEnabled(False)
         graph.hideButtons()
-        graph.showGrid(x=True, y=False, alpha=.11)
         graph.setYRange(*limits, padding=0)
         graph.getAxis("left").setWidth(36)
         for side in ("bottom", "left"):
             axis = graph.getAxis(side)
-            axis.setTextPen(GRAPHITE)
-            axis.setPen("#afafa2")
+            axis.setTextPen(SOFT)
+            axis.setPen(None if side == "left" else "#c8d9e1")
             axis.setTickFont(QFont(MONO, 9))
+            axis.setStyle(tickLength=0)
         section.addWidget(graph, 1)
         return graph, section
 
-    app.ax_filt, main = plot("01   脈搏波形 / PPG", "0.5–5 Hz   ·   TIME [s]", (-2, 2), True)
-    app.ax_raw, raw = plot("02   原始訊號", "ADC / s", (0, 1023))
-    app.ax_spec, spec = plot("03   頻譜", "FFT / Hz", (0, 1))
-    stack.addLayout(main, 3)
-    rule = QWidget()
-    rule.setFixedHeight(1)
-    rule.setStyleSheet("background:#a5a598;")
-    stack.addWidget(rule)
-    pair = QHBoxLayout()
-    pair.setSpacing(20)
+    app.ax_filt, main = plot("脈搏波形", "PPG    0.5–5 Hz    /    s", (-2, 2))
+    app.ax_raw, raw = plot("原始訊號", "ADC    /    s", (0, 1023))
+    app.ax_spec, spec = plot("頻譜", "FFT    /    Hz", (0, 1))
+    stack.addLayout(main, 2)
+    pair = QVBoxLayout()
+    pair.setSpacing(17)
     pair.addLayout(raw, 1)
     pair.addLayout(spec, 1)
-    stack.addLayout(pair, 2)
+    stack.addLayout(pair, 1)
     app.ax_spec.setXRange(0, BAND_HZ[1], padding=0)
-    app.raw_line = app.ax_raw.plot(pen=pg.mkPen(GRAPHITE, width=1.2), antialias=True)
-    app.filt_line = app.ax_filt.plot(pen=pg.mkPen(INK, width=1.9), antialias=True)
-    app.ax_filt.trace = app.filt_line
-    app.spec_line = app.ax_spec.plot(pen=pg.mkPen(RUST, width=1.7), antialias=True)
-    marker = dict(pen=None, symbol="s", symbolBrush=PINK, symbolPen=None, symbolSize=7)
+    app.raw_line = app.ax_raw.plot(pen=pg.mkPen(SOFT, width=1.25), antialias=True)
+    app.filt_line = app.ax_filt.plot(pen=pg.mkPen(TEAL, width=2), antialias=True,
+                                     fillLevel=0, brush=pg.mkBrush(22,178,158,28))
+    app.spec_line = app.ax_spec.plot(pen=pg.mkPen(IRIS, width=1.7), antialias=True,
+                                     fillLevel=0, brush=pg.mkBrush(111,80,195,35))
+    marker = dict(pen=None, symbol="o", symbolBrush=IRIS,
+                  symbolPen=pg.mkPen(GROUND, width=1.5), symbolSize=9)
     app.peak_dots = app.ax_filt.plot(**marker)
-    app.spec_peak = app.ax_spec.plot([], [], **marker)
+    app.spec_peak = app.ax_spec.plot(**marker)
+
+
+def footer(app):
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    app.record_btn = button("開始錄製", app.toggle_record, "primary")
+    app.pause_rec = button("暫停錄製", app.toggle_pause)
+    app.pause_rec.setEnabled(False)
+    row.addWidget(app.record_btn)
+    row.addWidget(app.pause_rec)
+    app.record_status = label("未錄製", 13, SOFT, elide=True)
+    app.record_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    row.addWidget(app.record_status, 1)
+    row.addWidget(button("匯出波形 PNG", app.save_plot, "soft"))
+    return row
 
 
 def build_view(app):
-    app.setWindowTitle("PULSE 01  |  即時脈搏監測")
+    app.setWindowTitle("Pulse  |  即時脈搏監測")
     app.setMinimumSize(800, 640)
     app.resize(1120, 800)
     app.resize(app.size().boundedTo(app.screen().availableGeometry().size() * .93))
     app.setStyleSheet(f"""
-        QWidget {{color:{WHITE};font:14px 'Microsoft JhengHei UI';}}
-        HeartMonitor, #plots {{background:{PAPER};}}
-        #controls {{background:{NIGHT};}}
-        #footer {{background:{DARK};}}
-        QLineEdit, QPushButton {{background:#272727;border:1px solid #777673;
-                              min-height:32px;font-weight:bold;}}
-        QPushButton:hover, QLineEdit:focus {{border-color:{CORAL};}}
-        QPushButton[accent=true], QPushButton:checked {{
-            background:{CORAL};color:{DARK};border-color:{CORAL};}}
-        QPushButton:pressed {{background:#fbb39a;color:{DARK};}}
-        QPushButton:disabled {{color:#959493;border-color:#484846;background:{NIGHT};}}
+        HeartMonitor, #plots {{background:{GROUND};}}
+        QLineEdit, QPushButton {{font:bold 14px 'Microsoft JhengHei UI';color:{INK};
+          background:transparent;border:1px solid transparent;border-radius:17px;
+          padding:0 13px; min-height:34px;}}
+        QLineEdit {{border-color:#c6dbe4; padding:0; font:bold 15px Consolas;}}
+        QPushButton[role=soft] {{background:#deebf2;}}
+        QPushButton[role=time] {{padding:0;min-height:30px;border-radius:15px;font:bold 14px Consolas;}}
+        QPushButton:hover {{background:#d2e8ed;}}
+        QPushButton[role=primary], QPushButton:checked {{background:{TEAL};color:white;}}
+        QPushButton[role=primary]:hover, QPushButton:pressed {{background:#075c69;color:white;}}
+        QLineEdit:focus, QPushButton:focus {{border-color:{IRIS};}}
+        QPushButton:disabled {{color:#869daa;}}
     """)
     layout = QVBoxLayout(app)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(0)
-    app.bpm, app.fft = Readout(WHITE), Readout(CORAL)
-    app.record_status = QLabel("未錄製")
-    header = QHBoxLayout()
-    header.setContentsMargins(22, 14, 18, 14)
-    header.setSpacing(14)
-    mark = QHBoxLayout()
-    mark.setSpacing(3)
-    for height in [6, 14, 29, 19, 9, 15, 5]:
-        bar = QWidget()
-        bar.setFixedSize(4, height)
-        bar.setStyleSheet(f"background:{PINK};")
-        mark.addWidget(bar)
-    header.addLayout(mark)
-    title = QLabel("PULSE   /   脈搏監測")
-    title.setStyleSheet(f"color:{INK};font:bold 20px Consolas;")
-    header.addWidget(title)
-    header.addStretch()
-    app.source = QLabel()
-    app.source.setStyleSheet(f"color:{INK};font:bold 14px Consolas;")
-    app.source.setMaximumWidth(410)
-    header.addWidget(app.source)
-    layout.addLayout(header)
-    line = QWidget()
-    line.setFixedHeight(1)
-    line.setStyleSheet(f"background:{NIGHT};")
-    layout.addWidget(line)
-    body = QHBoxLayout()
-    body.setSpacing(0)
+    layout.setContentsMargins(26, 14, 26, 16)
+    layout.setSpacing(12)
+    layout.addLayout(header(app))
+    app.bpm = label("—", 68, TEAL, True, True)
+    app.fft = label("—", 68, IRIS, True, True)
+    layout.addWidget(Ribbon(app), 2)
+    layout.addLayout(window_selector(app))
     make_charts(app)
-    body.addWidget(app.charts, 1)
-    body.addWidget(controls(app))
-    layout.addLayout(body, 1)
-    footer = QWidget()
-    footer.setObjectName("footer")
-    bar = QHBoxLayout(footer)
-    bar.setContentsMargins(18, 10, 18, 10)
-    app.status, app.details = QLabel(), QLabel()
-    app.status.setStyleSheet(f"font-weight:bold;color:{CORAL};")
-    app.details.setStyleSheet("font-size:13px;")
-    bar.addWidget(app.status)
-    bar.addStretch()
-    bar.addWidget(app.details)
-    layout.addWidget(footer)
+    layout.addWidget(app.charts, 5)
+    status = QHBoxLayout()
+    app.status = label("", 14, TEAL, True)
+    app.details = label("", 13, SOFT)
+    app.details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    app.details.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    status.addWidget(app.status)
+    status.addWidget(app.details, 1)
+    layout.addLayout(status)
+    layout.addLayout(footer(app))
