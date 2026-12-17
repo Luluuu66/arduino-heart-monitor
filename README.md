@@ -5,22 +5,29 @@
 ## 電腦教室快速啟動
 
 1. 在 Windows 10／11 x64 下載 [main 分支 ZIP](https://github.com/Luluuu66/arduino-heart-monitor/archive/refs/heads/main.zip)，將**整個資料夾解壓縮**到桌面或其他可寫入的位置。
-2. 雙擊 `Run-Demo.cmd` 就能展示模擬心率。已準備好 Arduino 時，雙擊 `Run-HeartMonitor.cmd`。
-3. 首次執行請保持連網並等待視窗開啟。CMD 會在專案內下載並核對 uv，準備 Python 3.12 及安裝套件。無需預先安裝 Python 或 Conda，也不用改路徑。
+2. 接好 Arduino 後，雙擊 `Run-HeartMonitor.cmd`。只想展示模擬心率時，雙擊 `Run-Demo.cmd`。
+3. 首次執行請保持連網並等待視窗開啟。這兩個啟動檔會在專案內下載並核對 uv，準備 Python 3.12 及安裝套件。
+4. **如果 uv 安裝失敗，且電腦已有 Anaconda 或 Miniconda，請雙擊 `Run-HeartMonitor-Conda.cmd` 進行實機量測。**
 
-啟動檔會重用同一資料夾內的 `.runtime` 和 `.venv`。換電腦或搬移資料夾時請重新解壓原始 ZIP。若教室限制執行 CMD、PowerShell、curl 或禁止從 GitHub、PyPI 下載，請使用校方允許的環境。請勿直接在 ZIP 中執行。
+啟動檔會重用同一資料夾內的環境。換電腦或搬移資料夾時請重新解壓原始 ZIP。請勿直接在 ZIP 中執行。
 
-## 選用 Conda
+## Conda 備用啟動方式
+
+雙擊 `Run-HeartMonitor-Conda.cmd`，首次會用 Conda 在 `.runtime\conda` 建立 Python 3.12 環境，再用 pip 安裝 `requirements.txt` 中的套件。往後雙擊同一檔案即可重用環境。整個流程不使用 uv。首次安裝仍需連上 conda-forge 和 PyPI，可能需要幾分鐘，請保持視窗開啟。
+
+如果顯示找不到 Conda，請先確認已安裝 Anaconda 或 Miniconda。若安裝在自訂位置，請開啟 Anaconda Prompt，將 CMD 檔拖進視窗後按 Enter。要用 Conda 模擬展示，可從專案目錄執行 `Run-HeartMonitor-Conda.cmd --demo`。
+
+### 手動建立具名環境（可選）
 
 已有 Anaconda 或 Miniconda 時，可在解壓後的專案資料夾開啟 Anaconda Prompt，執行下列指令。首次建立環境需連網。Conda 透過 conda-forge 安裝 Python 3.12 與 pip，再由 pip 讀取同一份 `requirements.txt`。
 
 ```bat
 conda env create -f environment.yml
 conda activate arduino-heart-monitor
-python heart_monitor.py --demo
+python heart_monitor.py
 ```
 
-往後只需啟用環境並執行 Python 程式。連接硬體時執行 `python heart_monitor.py`。要更新已建立的環境可執行 `conda env update -n arduino-heart-monitor -f environment.yml`。CMD 會使用自己的專案環境，使用 Conda 時直接執行 Python 即可。
+手動建立的具名環境與 CMD 的專案環境分開使用。手動啟用後，模擬展示可執行 `python heart_monitor.py --demo`。要更新具名環境可執行 `conda env update -n arduino-heart-monitor -f environment.yml`。
 
 ## 操作
 
